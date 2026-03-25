@@ -33,6 +33,10 @@ yarn-error.*
 # local env files
 .env*.local
 
+# Credentials (NEVER commit)
+**/USER_CREDENTIALS.md
+**/CREDENTIALS*.md
+
 # typescript
 *.tsbuildinfo
 

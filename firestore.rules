@@ -1,0 +1,80 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // Safe admin check that doesn't fail if user doc doesn't exist yet
+    function isAdmin() {
+      return signedIn() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        currentUserDoc().data.role == 'admin';
+    }
+
+    // Safe admin check for a specific user (used in subcollection rules)
+    function isUserAdmin(userId) {
+      return signedIn() && 
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.role == 'admin';
+    }
+
+    function subscriptionActiveFor(userId) {
+      let snap = get(/databases/$(database)/documents/users/$(userId));
+      return snap.data != null && snap.data.subscriptionExpiry != null && snap.data.subscriptionExpiry > request.time;
+    }
+
+    // User profile docs
+    match /users/{userId} {
+      // Owner can always read their own doc. Admin can read any doc.
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Users can create their own profile doc (created by app on first login).
+      allow create: if isOwner(userId);
+
+      // Users can update their own profile but cannot change role/subscription.
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.subscriptionExpiry == resource.data.subscriptionExpiry
+      );
+
+      // Only admin can delete profiles.
+      allow delete: if isAdmin();
+
+      // Business data is stored under per-user subcollections.
+      match /{subCollection}/{docId} {
+        // Tenant isolation: only owner can access their data.
+        // Subscription gate: non-admin users need an active subscription.
+        allow read, write: if isOwner(userId) && (subscriptionActiveFor(userId) || isAdmin());
+      }
+
+      // Support deeper nesting if needed.
+      match /{document=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ── App-wide configuration (version check, etc.) ──────────────────────
+    // Public read: any client (including unauthenticated) can read version config.
+    // Write is blocked — update via Firebase Console or Admin SDK only.
+    match /app_config/{doc} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
